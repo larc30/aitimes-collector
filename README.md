@@ -1,34 +1,71 @@
-# AI타임스 기사목록 수집기 (EDCF 주간픽용)
+# aitimes-collector — EDCF×AI 반월 픽
 
-매주 월요일 오전 8시(KST), AI타임스 전체기사 목록에서 최근 10일치
-제목·게재일·URL·리드문을 수집해 `articles.md`로 저장합니다.
+AI타임스 기사를 자동 수집하고, Claude가 EDCF 업무 관점으로 선별·요약한 픽을 매월 1일·16일 메일로 발송하는 저장소.
 
-- 비용: **0원** (API 키·Gmail·Secrets 전부 불필요)
-- 수집만 하고 요약은 안 함 → 요약·선별은 Claude 채팅에서
-
-## 셋업 (1회, 5분)
-
-1. GitHub에서 새 **public** 저장소 생성 (예: `aitimes-collector`)
-   - public이어야 Claude가 결과 파일을 읽을 수 있음. 기사 제목·링크만 담기므로 공개해도 무방.
-2. 이 폴더의 파일 3개를 저장소에 업로드
-   - `collect.py`, `README.md`, `.github/workflows/collect.yml` (경로 그대로)
-3. 저장소 → Actions 탭 → "Collect AITimes Articles" → **Run workflow** 로 1회 테스트
-4. 1~2분 뒤 저장소에 `articles.md` 가 생기면 성공
-
-## Claude에게 알려줄 주소
-
-테스트 성공 후, 아래 형태의 주소를 Claude 채팅에 알려주세요.
-(USERNAME/저장소명만 본인 것으로)
+## 전체 흐름
 
 ```
-https://raw.githubusercontent.com/USERNAME/aitimes-collector/main/articles.md
+[매일 07·13·19시 KST] collect.yml → articles.json / articles.md 누적 (31일 보관)
+        ↓
+[매월 1일·16일 08:50 KST] Claude 예약 작업 → 선별·요약 → picks/YYYY-MM-DD.json·.html push
+        ↓
+[picks/*.html push 감지] send-pick.yml → Gmail SMTP → 수신처 메일
 ```
 
-Claude가 이 주소를 주간픽 수집 소스로 기억해두고, 매주 "주간픽" 한 마디에
-이 파일을 읽어 선별·요약합니다.
+| 단계 | 구성 | AI 사용 |
+|---|---|---|
+| 수집 | GitHub Actions + `collect.py` (requests, BeautifulSoup) | X |
+| 선별·요약·HTML 생성 | Claude 예약 작업 "EDCF×AI 반월 픽 (Code)" + `render_pick.py` | O |
+| 발송 | GitHub Actions + `send_pick.py` (Gmail SMTP) | X |
+| 대체 발송 | push·Actions 실패 시 Claude가 Gmail 커넥터로 발송 | O |
 
-## 주간 루틴
+## 파일
 
-1. (자동) 월요일 08:00 수집 실행
-2. Claude 채팅: "주간픽" → 선별·요약 생성
-3. 결과를 '메일 서식 변환기' 아티팩트에 붙여넣기 → 검토 → 메일용 서식 복사 → 발송
+| 파일 | 역할 |
+|---|---|
+| `collect.py` | 목록 페이지 3쪽 스크래핑, 리드문 보완(상세 페이지 최대 15건), 31일치 누적 병합 |
+| `backfill.py` | 과거 기사 복원 / 잘린 리드문 일괄 교체 (수동 실행) |
+| `render_pick.py` | 픽 JSON → 메일용 HTML (table 레이아웃 + 인라인 스타일) |
+| `send_pick.py` | HTML을 Gmail SMTP로 발송, `<title>`을 메일 제목으로 사용, 링크 변환 없음 |
+| `articles.json` / `articles.md` | 수집 결과 (title, url, date, lead) |
+| `picks/` | 회차별 픽 JSON·HTML (발행 이력) |
+
+## 워크플로
+
+| 워크플로 | 트리거 | 내용 |
+|---|---|---|
+| `collect.yml` | cron `0 22,4,10 * * *` (UTC) + 수동 | 기사 수집·커밋 |
+| `backfill.yml` | 수동 전용 | `backfill` / `refresh_leads` 모드 |
+| `send-pick.yml` | `picks/*.html` push + 수동(재발송할 파일 경로 입력) | 메일 발송 |
+
+## 발송 설정
+
+- Secrets: `GMAIL_USER`, `GMAIL_APP_PASSWORD` (Gmail 앱 비밀번호)
+- 수신처: `send-pick.yml`의 `MAIL_TO`
+- 재발송: Actions → "Send EDCF AI Pick" → Run workflow → `picks/YYYY-MM-DD.html` 입력
+
+## 픽 작성 규칙 (Claude 예약 작업 지시문 요약)
+
+- 대상 기간: 1일 실행 시 지난달 16일~말일, 16일 실행 시 당월 1~15일
+- 선별 10~13건. 키워드 필터 없이 기간 내 제목 전체 검토
+- 섹션(고정, 순서대로): 국내 AI 정책 / AI 신뢰·규제 / AI 인프라·조달 리스크 / 주목할 기술·활용
+- 제외: `[`로 시작하는 모음·단신 기사, MOU·수주·투자·홍보 기사, 순수 에너지 기사, 일반론으로밖에 시사점을 못 쓰는 기사
+- TOP 3: 규칙·리스크·사례 칸별 1건, why는 "무엇이 드러났나 — 업무에서 어디에 참고하나" 한 줄
+- 항목: summary 1~2문장, insight 2문장. 리드문이 부족하면 원문 확인, 실패 시 `(제목 기준)` 표시
+- 낯선 약어는 괄호 풀이, 내부 사업코드 사용 금지, '~함/~임' 체
+
+## 픽 JSON 구조
+
+```json
+{
+  "period": "2026.11.16~11.30",
+  "highlights": [{"no": 2, "tag": "규칙", "why": "..."}],
+  "sections": [
+    {"title": "국내 AI 정책", "items": [
+      {"no": 1, "title": "...", "url": "...", "date": "YYYY-MM-DD", "summary": "...", "insight": "..."}
+    ]}
+  ]
+}
+```
+
+※ 저장소는 public 유지 (private 전환 시 일부 기능이 동작하지 않았음). 기사 제목·링크만 담기므로 공개해도 무방.
